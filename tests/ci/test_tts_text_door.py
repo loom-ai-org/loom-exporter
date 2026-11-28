@@ -420,9 +420,19 @@ class TestVitsPhonemeAssembly(unittest.TestCase):
         self.assertEqual(self._phoonnx_repo_table(self.PHOONNX_FRAMING)["symbols"], ["_", "^", "$", "a"])
 
     def test_a_phoonnx_framing_that_is_not_pipers_is_refused(self):
-        for key, value in [("add_blank_word", True), ("blank_at_start", False), ("use_eos_bos", False)]:
+        for key, value in [("add_blank_word", True), ("blank_at_start", False), ("use_eos_bos", False),
+                           ("blank_after", ["a"])]:
             with self.subTest(key=key), self.assertRaisesRegex(NotImplementedError, key):
                 self._phoonnx_repo_table({**self.PHOONNX_FRAMING, key: value})
+
+    def test_fold_compounds_false_is_refused_only_with_a_multi_character_symbol(self):
+        from loom_exporter.vits_export import check_piper_framing
+
+        framing = {**self.PHOONNX_FRAMING, "bos": "^", "eos": "$", "blank": "_", "fold_compounds": False}
+        single = {"_": [0], "^": [1], "$": [2], "a": [3]}
+        check_piper_framing(Path("phoonnx.json"), framing, single)
+        with self.assertRaisesRegex(NotImplementedError, "fold_compounds"):
+            check_piper_framing(Path("phoonnx.json"), framing, {**single, "aɪ": [4]})
 
     def test_a_phoonnx_bos_with_another_id_is_refused(self):
         with self.assertRaisesRegex(NotImplementedError, "bos"):

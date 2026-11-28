@@ -93,6 +93,7 @@ def load_piper() -> None:
     except ImportError:
         # phoonnx's trainer is a Piper fork with the same module tree, installed with `phoonnx`.
         package = importlib.import_module("phoonnx_train.vits").__name__
+    print(f"VITS model code: {package}")
     _SynthesizerTrn = importlib.import_module(package + ".models").SynthesizerTrn
     _vits_modules = importlib.import_module(package + ".modules")
     _MultiHeadAttention = importlib.import_module(package + ".attentions").MultiHeadAttention
@@ -676,6 +677,12 @@ def check_piper_framing(config: Path, data: dict, id_map: dict) -> None:
         symbol = data.get(key)
         if symbol is not None and id_map.get(symbol) != [want]:
             wrong[key] = f"{symbol!r} -> {id_map.get(symbol)}"
+    # A blank only after the listed symbols, not between every symbol.
+    if data.get("blank_after"):
+        wrong["blank_after"] = data["blank_after"]
+    # phoonnx then splits a multi-character symbol per character, and `PhonemeVocab::encode` does not.
+    if data.get("fold_compounds") is False and any(len(symbol) > 1 for symbol in id_map):
+        wrong["fold_compounds"] = False
     if wrong:
         raise NotImplementedError(
             f"{config} declares a framing that is not Piper's ({wrong}); this export declares only "
