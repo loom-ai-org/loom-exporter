@@ -26,14 +26,29 @@ def phonemizer_keys(path: str) -> dict:
     return keys
 
 
+def unencodable(symbol: str, table: set, longest: int) -> str:
+    """What `loom::PhonemeVocab::encode`'s longest match over `table` drops from `symbol`."""
+    dropped, i = "", 0
+    while i < len(symbol):
+        for n in range(min(longest, len(symbol) - i), 0, -1):
+            if symbol[i:i + n] in table:
+                i += n
+                break
+        else:
+            dropped += symbol[i]
+            i += 1
+    return dropped
+
+
 def write_phonemizer(w, path: str, symbols: list) -> None:
     keys = phonemizer_keys(path)
     for name, (value, kind, sub_type) in keys.items():
         w.add_key_value(name, value, kind, sub_type=sub_type)
     table = set(symbols)
+    longest = max(map(len, table))
     for code in keys[LANGUAGES][0]:
         emitted = keys.get(f"{KEY_PREFIX}phonemes.{code}", ([],))[0]
-        missing = sorted(set(emitted) - table)
+        missing = sorted(s for s in emitted if unencodable(s, table, longest))
         if missing:
-            print(f"phonemizer {code}: {len(missing)} of {len(emitted)} symbols it can emit are not in the "
-                  f"voice's table and are dropped at encode: {' '.join(missing)}")
+            print(f"phonemizer {code}: {len(missing)} of {len(emitted)} symbols it can emit lose a part at "
+                  f"encode, because the voice's table has no symbol for it: {' '.join(missing)}")
