@@ -160,6 +160,8 @@ class LoomExportConfig:
     # ADR-081's axis pad, "auto" or "off", or "" to leave it to the exporter's default ("auto", or
     # $LOOM_PAD_AXES). Set by `main_export` from `--pad-axes`, like `quantize` and for the same reason.
     pad_axes: str = ""
+    # A phonemizer GGUF whose `loom.phonemizer.*` keys go into this phoneme voice (ADR-145), or "".
+    phonemizer: str = ""
 
     def resolved_backend_kwargs(self) -> dict:
         """`backend_kwargs()` plus what EVERY export must carry, merged here so a family cannot drop it.
@@ -188,6 +190,8 @@ class LoomExportConfig:
             kwargs["quantize"] = self.quantize
         if self.pad_axes:
             kwargs["pad_axes"] = self.pad_axes
+        if self.phonemizer:
+            kwargs["phonemizer"] = self.phonemizer
         return kwargs
 
     def driver_input_aliases(self) -> dict:
