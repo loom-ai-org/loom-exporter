@@ -421,8 +421,8 @@ class TestVitsPhonemeAssembly(unittest.TestCase):
 
     def test_a_phoonnx_framing_that_is_not_pipers_is_refused(self):
         for key, value in [("add_blank_word", True), ("blank_at_start", False), ("use_eos_bos", False),
-                           ("blank_after", ["a"])]:
-            with self.subTest(key=key), self.assertRaisesRegex(NotImplementedError, key):
+                           ("blank_after", ["a"]), ("blank_after", [])]:
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(NotImplementedError, key):
                 self._phoonnx_repo_table({**self.PHOONNX_FRAMING, key: value})
 
     def test_fold_compounds_false_is_refused_only_with_a_multi_character_symbol(self):

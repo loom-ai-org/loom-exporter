@@ -687,8 +687,9 @@ def check_piper_framing(config: Path, data: dict, id_map: dict) -> None:
         symbol = data.get(key)
         if symbol is not None and id_map.get(symbol) != [want]:
             wrong[key] = f"{symbol!r} -> {id_map.get(symbol)}"
-    # A blank only after the listed symbols, not between every symbol.
-    if data.get("blank_after"):
+    # A blank only after the listed symbols, not between every symbol. phoonnx tests `is not None`, so an
+    # empty list is a voice with no blanks at all, and is refused too.
+    if data.get("blank_after") is not None:
         wrong["blank_after"] = data["blank_after"]
     # phoonnx then splits a multi-character symbol per character, and `PhonemeVocab::encode` does not.
     if data.get("fold_compounds") is False and any(len(symbol) > 1 for symbol in id_map):
