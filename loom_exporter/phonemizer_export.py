@@ -42,6 +42,12 @@ def unencodable(symbol: str, table: set, longest: int) -> str:
 
 def write_phonemizer(w, path: str, symbols: list) -> None:
     keys = phonemizer_keys(path)
+    # The engine reads the phonemizer's language index from loom.text.languages, so a voice that
+    # declares other languages cannot carry this phonemizer.
+    held = w.kv_data[0].get(LANGUAGES)
+    if held is not None and list(held.value) != list(keys[LANGUAGES][0]):
+        raise ValueError(f"the voice declares {LANGUAGES} = {list(held.value)}, and {path} declares "
+                         f"{keys[LANGUAGES][0]}; the phonemizer's language list must be the voice's")
     for name, (value, kind, sub_type) in keys.items():
         w.add_key_value(name, value, kind, sub_type=sub_type)
     table = set(symbols)

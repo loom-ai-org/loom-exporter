@@ -1,9 +1,11 @@
 """`--phonemizer` copies a rule-based phonemizer into a phoneme voice (loom.cpp ADR-145)."""
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
 
-from gguf import GGUFReader, GGUFWriter
+from gguf import GGUFReader, GGUFValueType, GGUFWriter
 
 from loom_exporter.phonemizer_export import phonemizer_keys, unencodable, write_phonemizer
 
@@ -28,13 +30,30 @@ class PhonemizerOption(unittest.TestCase):
         src, out = self.dir / "p.gguf", self.dir / "v.gguf"
         write_phonemizer_gguf(src)
         w = GGUFWriter(str(out), "vits")
-        write_phonemizer(w, str(src), ["a", "ː", "t", "͡", "ʃ"])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            write_phonemizer(w, str(src), ["a", "ː", "t", "͡", "ʃ"])
+        self.assertIn("phonemizer xx: 1 of 4 symbols", printed.getvalue())
+        self.assertTrue(printed.getvalue().rstrip().endswith(": q"))
         w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
         fields = GGUFReader(str(out)).fields
         self.assertEqual(fields["loom.phonemizer.kind"].contents(), "lua")
         self.assertEqual(fields["loom.phonemizer.data.xx"].contents(), '{"ir": 1}')
         self.assertEqual(fields["loom.text.languages"].contents(), ["xx", "yy"])
+        self.assertEqual(fields["loom.text.languages"].types, [GGUFValueType.ARRAY, GGUFValueType.STRING])
+        self.assertEqual(fields["loom.phonemizer.script"].contents(), "function phonemize(c, l) return c end")
         self.assertNotIn("loom.task", fields)
+
+    def test_a_voice_with_other_languages_is_refused(self):
+        src = self.dir / "p.gguf"
+        write_phonemizer_gguf(src)
+        same = GGUFWriter(str(self.dir / "same.gguf"), "vits")
+        same.add_array("loom.text.languages", ["xx", "yy"])
+        write_phonemizer(same, str(src), ["a"])
+        other = GGUFWriter(str(self.dir / "other.gguf"), "vits")
+        other.add_array("loom.text.languages", ["en-US"])
+        with self.assertRaisesRegex(ValueError, r"\['en-US'\]"):
+            write_phonemizer(other, str(src), ["a"])
 
     def test_longest_match_decides_what_is_dropped(self):
         table = {"a", "ː", "t", "ʃ", "t͡ʃ"}
