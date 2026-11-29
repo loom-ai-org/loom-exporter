@@ -466,25 +466,8 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         contract["text.phoneme_alphabet"] = "ipa"
         return contract
 
-    def phoneme_table(self) -> dict:
-        """Piper's own `phoneme_id_map`, read off the voice's config JSON beside the checkpoint.
-
-        The map is `{symbol: [id, ...]}` -- a list because the format allows a symbol to expand to
-        several ids, though every real voice this project has seen uses exactly one. A multi-id entry is
-        refused rather than silently truncated: taking `[0]` of it would produce a plausible id sequence
-        that is not what the voice was trained on.
-
-        The assembly is the one Piper TRAINED with, which is not the one its old `python_run` runtime
-        uses (loom.cpp Retro-081). piper-phonemize, which `piper_train.preprocess` calls, builds
-        `[BOS, blank, p1, blank, ..., pn, blank, EOS]` -- a blank between every phoneme AND one right
-        after BOS. `phonemes_to_ids` in `tools/convert_piper_vits/reference_forward_vits.py` copied the
-        runtime and omits that one blank; every voice published before 2026-10-10 was fed one id short.
-        VITS is robust enough that this was never heard, but it is measurable: Whisper-small WER on 30
-        LibriSpeech sentences through miro fell from 14.9% to 13.2% with espeak-ng's phonemes and from
-        29.4% to 25.5% through the text door (ipa-dict), 2026-10-10.
-        """
-        import json
-
+    def voice_config_path(self) -> Path:
+        """The voice config JSON beside the checkpoint."""
         phoonnx = Path(self.checkpoint_path).parent / "phoonnx.json"
         config = Path(str(self.checkpoint_path) + ".json")
         if phoonnx.is_file():
@@ -502,13 +485,40 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
                     f"`phoneme_id_map` from, found {len(candidates)}: {[c.name for c in candidates]}"
                 )
             config = candidates[0]
+        return config
 
-        data = json.loads(config.read_text())
+    def voice_config(self) -> dict:
+        import json
+
+        return json.loads(self.voice_config_path().read_text())
+
+    def phoneme_table(self) -> dict:
+        """Piper's own `phoneme_id_map`, read off the voice's config JSON beside the checkpoint.
+
+        The map is `{symbol: [id, ...]}` -- a list because the format allows a symbol to expand to
+        several ids, though every real voice this project has seen uses exactly one. A multi-id entry is
+        refused rather than silently truncated: taking `[0]` of it would produce a plausible id sequence
+        that is not what the voice was trained on.
+
+        The assembly is the one Piper TRAINED with, which is not the one its old `python_run` runtime
+        uses (loom.cpp Retro-081). piper-phonemize, which `piper_train.preprocess` calls, builds
+        `[BOS, blank, p1, blank, ..., pn, blank, EOS]` -- a blank between every phoneme AND one right
+        after BOS. `phonemes_to_ids` in `tools/convert_piper_vits/reference_forward_vits.py` copied the
+        runtime and omits that one blank; every voice published before 2026-10-10 was fed one id short.
+        VITS is robust enough that this was never heard, but it is measurable: Whisper-small WER on 30
+        LibriSpeech sentences through miro fell from 14.9% to 13.2% with espeak-ng's phonemes and from
+        29.4% to 25.5% through the text door (ipa-dict), 2026-10-10.
+        """
+        config = self.voice_config_path()
+        data = self.voice_config()
         # Piper writes `{symbol: [id]}`; phoonnx writes `{symbol: id}`.
         id_map = {sym: ids if isinstance(ids, list) else [ids]
                   for sym, ids in data["phoneme_id_map"].items()}
-        if config.name == "phoonnx.json":
+        if config.name == "phoonnx.json" or data.get("engine") == "phonevits":
             check_piper_framing(config, data, id_map)
+        if data.get("engine") == "phonevits":
+            return {**phonevits_table(config, data), "bos": 1, "eos": 2, "blank": 0,
+                    "interleave_blank": True, "blank_after_bos": True}
         multi = {sym: ids for sym, ids in id_map.items() if len(ids) != 1}
         if multi:
             raise ValueError(
@@ -687,6 +697,49 @@ def check_piper_framing(config: Path, data: dict, id_map: dict) -> None:
         raise NotImplementedError(
             f"{config} declares a framing that is not Piper's ({wrong}); this export declares only "
             f"[BOS, blank, p1, blank, ..., pn, blank, EOS] with BOS 1, EOS 2 and blank 0")
+
+
+def phonevits_table(config: Path, data: dict) -> dict:
+    """A PhoneVITS voice's one id space: phones and graphemes, each id once, with its kind.
+
+    The same character can be a phone and a grapheme, with two ids; `symbol_kinds` tells them apart.
+    Phone ids come first, so `PhonemeVocab`'s first-id-wins lookup of a repeated symbol is the phone."""
+    kinds = {"phone": 0, "grapheme": 1}
+    by_id: dict = {}
+    for kind, map_key in (("phone", "phoneme_id_map"), ("grapheme", "grapheme_id_map")):
+        for symbol, ids in data[map_key].items():
+            ids = ids if isinstance(ids, list) else [ids]
+            if len(ids) != 1:
+                raise ValueError(f"{config.name}: {map_key} gives {symbol!r} the ids {ids}, not one id")
+            if ids[0] in by_id:
+                raise ValueError(f"{config.name}: id {ids[0]} is both {by_id[ids[0]]} and {(symbol, kind)}")
+            by_id[ids[0]] = (symbol, kind)
+    num_symbols = data["num_symbols"]
+    if sorted(by_id) != list(range(num_symbols)):
+        missing = sorted(set(range(num_symbols)) - set(by_id))
+        extra = sorted(set(by_id) - set(range(num_symbols)))
+        raise ValueError(f"{config.name}: the maps do not fill ids 0..{num_symbols - 1} "
+                         f"(no symbol for {missing[:8]}, past num_symbols: {extra[:8]})")
+    declared = {int(i): kind for i, kind in data["symbol_kinds"].items()}
+    wrong = sorted(i for i, (_, kind) in by_id.items() if declared.get(i) != kind)
+    if wrong:
+        raise ValueError(f"{config.name}: symbol_kinds disagrees with the maps for the ids {wrong[:8]}")
+    last_phone = max(i for i, (_, kind) in by_id.items() if kind == "phone")
+    first_grapheme = min((i for i, (_, kind) in by_id.items() if kind == "grapheme"), default=num_symbols)
+    if first_grapheme < last_phone:
+        raise ValueError(f"{config.name}: grapheme id {first_grapheme} is below phone id {last_phone}")
+    if data["phoneme_id_map"].get(" ") is None:
+        raise ValueError(f"{config.name}: phoneme_id_map has no word blank (\" \")")
+    word_blank = data["phoneme_id_map"][" "]
+    return {
+        "symbols": [by_id[i][0] for i in range(num_symbols)],
+        "ids": list(range(num_symbols)),
+        "symbol_kinds": [kinds[by_id[i][1]] for i in range(num_symbols)],
+        "word_blank": word_blank[0] if isinstance(word_blank, list) else word_blank,
+        "text_casing": data.get("text_casing", "ignore"),
+        "input_modes": list(data["input_modes"]),
+        "phoneme_type": str(data["phoneme_type"]),
+    }
 
 
 def check_ids_fit(table: dict, n_rows: int) -> None:
