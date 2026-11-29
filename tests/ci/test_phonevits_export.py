@@ -87,3 +87,5 @@ def test_the_file_carries_the_kinds_as_bytes_and_a_twice(tmp_path):
     assert int(fields["tokenizer.ggml.phoneme.word_blank_id"].parts[-1][0]) == 3
     assert strings("loom.text.input_modes") == ["text", "ipa", "mixed"]
     assert bytes(fields["loom.model.engine"].parts[-1]).decode() == "phonevits"
+    assert bytes(fields["loom.text.phoneme_type"].parts[-1]).decode() == "orthography2ipa"
+    assert bytes(fields["tokenizer.ggml.phoneme.text_casing"].parts[-1]).decode() == "lower"
