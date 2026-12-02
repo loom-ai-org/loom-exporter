@@ -69,9 +69,48 @@ loom-export /path/to/checkpoint -o model-q8_0_pc.gguf --quantize Q8_0_PC
 | `--quantize TYPE` | `Q8_0_PC`, `Q8_0`, `F16`, ... for the weights ggml can read in that form; the export reports how much it covered |
 | `--isolate-phases` | convert each part of a multi-part model in its own process, for a model whose export runs out of memory |
 | `--no-companions` | skip the second file some checkpoints contain (Qwen3-TTS's codec is written beside the talker by default) |
+| `--sign-key NAME.key` | sign the export and each companion, writing `<file>.sig` beside it (also `$LOOM_SIGN_KEY`); see below |
 
 `loom-export --help` lists the tasks. What can be exported is the registry in
 [`loom_exporter/registry.py`](loom_exporter/registry.py).
+
+## Signing and publishing
+
+The engine checks who published a model file before reading it, and by default loads only files
+signed by a key the user trusts
+([loom.cpp ADR-148](https://github.com/loom-ai-org/loom.cpp/blob/main/docs/adrs/adr-148-a-model-file-is-checked-against-its-signature-before-it-is-parsed.md)).
+An unsigned export is refused unless loaded with `verify=False` or `LOOM_VERIFY=warn`, so sign what
+you publish. Signing needs `pip install "loom-exporter[sign]"`.
+
+```sh
+# 1. once: a key pair
+loom-sign keygen acme            # acme.key (secret, mode 0600) and acme.pub (public)
+
+# 2. every export: sign as it is written (each companion file too)
+loom-export /path/to/checkpoint -o out/model.gguf --sign-key acme.key
+
+#    files made another way, voice files included
+loom-sign sign acme.key out/voices/*.gguf
+
+# 3. publish the file, its .sig and your .pub together, at the repo's top level
+hf upload acme/my-tts ./out .
+```
+
+* **Keep `acme.key` secret and backed up offline.** Anyone who has it can sign as you; never commit
+  it, upload it, or copy it to a machine you do not control. A lost key cannot be recovered, and a new
+  one means every user of your models has to accept it again.
+* **Sign after the last change.** A re-export or any edit of the file needs a new signature: the
+  engine refuses a file that is not the one its `.sig` signed. `--sign-key` signs last, after the
+  file is complete. Check it before uploading with loom-py:
+  `loom.Model.from_file("out/model.gguf", trusted_keys="acme.pub")`.
+* **One key for all your repos.** loom-py accepts one key per Hub owner: the first of your repos a
+  user downloads from pins your key for all of them, and a repo of yours with another key, or with
+  two `.pub` files, is refused.
+* **Say what your key is somewhere else too** (your website, the model card): `loom-sign keyid
+  acme.pub` prints its id, which users compare with the one their machine accepted on first use.
+
+`loom-sign` writes the same bytes as loom.cpp's `scripts/loom_sign.py`. How users trust keys, and the
+whole guide: [loom.cpp's README](https://github.com/loom-ai-org/loom.cpp#signed-model-files).
 
 ## Contributing
 

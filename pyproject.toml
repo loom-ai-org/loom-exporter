@@ -34,10 +34,15 @@ dependencies = [
 # `_TraceableMelSpectrogram` to reproduce it exactly, so torchaudio is the authority that test checks
 # against and not an incidental import. Declared here because it was declared nowhere: CI installed
 # torch without it and the module therefore failed to COLLECT, which aborts the whole run.
-test = ["pytest>=7", "torchaudio>=2.4"]
+test = ["pytest>=7", "torchaudio>=2.4", "cryptography>=41"]
+# `--sign-key` and `loom-sign` (loom.cpp ADR-148): Ed25519, which the standard library does not have.
+# Optional because exporting does not need it; the key is loaded before the export, so its absence is
+# reported in a second.
+sign = ["cryptography>=41"]
 
 [project.scripts]
 loom-export = "loom_exporter.main_export:main"
+loom-sign = "loom_exporter.signing:main"
 
 [tool.setuptools]
 packages = ["loom_exporter"]
