@@ -466,13 +466,24 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         contract = super().contract()
         contract["text.frontend"] = "phonemes"
         contract["text.phoneme_alphabet"] = "ipa"
-        # loom.cpp ADR-150: a voice with a grapheme table reads text as written by default. Only a
-        # baked checkpoint (phoonnx's PhoneVITS export) can have one, and only its config is read here.
-        if str(self.checkpoint_path).endswith(".baked.ckpt") and "grapheme_tokens" in self.phoneme_table():
+        phonevits = self.phonevits_config()
+        if phonevits:
+            # loom.cpp ADR-150: a voice with a grapheme table reads text as written by default.
             contract["text.default_input"] = "graphemes"
-            # phoonnx states the alphabet of the phone symbols (`alphabet`), which is not always IPA.
-            contract["text.phoneme_alphabet"] = json.loads(self.voice_config_path().read_text())["alphabet"]
+            # phoonnx states the alphabet of the phone symbols, which is not always IPA.
+            if "alphabet" not in phonevits:
+                raise ValueError(f"{self.voice_config_path()}: a PhoneVITS config states its `alphabet`")
+            contract["text.phoneme_alphabet"] = phonevits["alphabet"]
         return contract
+
+    def phonevits_config(self):
+        """The voice config when it is a phoonnx PhoneVITS config, else None. None also for a config
+        object built with no voice beside it, which only a contract test does."""
+        try:
+            data = self.voice_config()
+        except FileNotFoundError:
+            return None
+        return data if data.get("engine") == "phonevits" else None
 
     def voice_config_path(self) -> Path:
         """The voice config JSON beside the checkpoint."""
@@ -731,6 +742,8 @@ def phonevits_table(config: Path, data: dict) -> dict:
     """The phone table and the grapheme table of a PhoneVITS voice (loom.cpp ADR-150).
 
     Refuses what the engine's grapheme reading cannot reproduce."""
+    if not data.get("grapheme_id_map"):
+        raise ValueError(f"{config}: a PhoneVITS config has a `grapheme_id_map` with one entry or more")
     phones, first_phone = _symbols_by_id(config, "phoneme_id_map", data["phoneme_id_map"])
     graphemes, first_id = _symbols_by_id(config, "grapheme_id_map", data["grapheme_id_map"])
     if first_phone != 0:

@@ -126,11 +126,31 @@ PHONES, GRAPHEMES = real("default")["phoneme_id_map"], real("default")["grapheme
     pytest.param(mutated(add_blank_char=False), NotImplementedError,
                  r"declares a framing that is not Piper's \(\{'add_blank_char': False\}\)", id="other-framing"),
     pytest.param(mutated(bos="$"), NotImplementedError, r"'bos': \"'\$' -> \[2\]\"", id="other-bos"),
+    pytest.param(mutated(grapheme_id_map={}), ValueError, "grapheme_id_map", id="no-graphemes"),
 ])
 def test_what_the_engine_cannot_read_is_refused(tmp_path, data, error, message):
     with pytest.raises(error, match=message) as raised:
         voice(tmp_path, data).phoneme_table()
     assert "pv.baked.ckpt.json" in str(raised.value)
+
+
+def test_a_config_without_its_alphabet_is_refused(tmp_path):
+    data = real("default")
+    del data["alphabet"]
+    with pytest.raises(ValueError, match="alphabet") as raised:
+        voice(tmp_path, data).contract()
+    assert "pv.baked.ckpt.json" in str(raised.value)
+
+
+def test_the_contract_follows_the_config_and_not_the_file_name(tmp_path):
+    ckpt = tmp_path / "pv.ckpt"
+    ckpt.write_bytes(b"")
+    (tmp_path / "pv.ckpt.json").write_text(json.dumps(real("default"), ensure_ascii=False), encoding="utf-8")
+    config = TTSVitsExportConfig(architecture="loom-vits-mil", output_path=str(tmp_path / "out.gguf"),
+                                 checkpoint_path=str(ckpt))
+    assert "grapheme_tokens" in config.phoneme_table()
+    assert config.contract()["text.default_input"] == "graphemes"
+    assert config.contract()["text.phoneme_alphabet"] == "unicode"
 
 
 def test_the_real_framing_is_accepted(tmp_path):
