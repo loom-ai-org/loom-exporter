@@ -10,6 +10,7 @@ entry for why detection is two-axis rather than one flat per-model key; `tasks.p
 task vocabulary `--task` accepts.
 """
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -66,16 +67,26 @@ def companion_output(output_path: str, companion) -> str:
 
 def main_export(model_path: str, output_path: str, task: str = None, model: str = None,
                 quantize: str = None, companions: bool = False, isolate_phases: bool = None,
-                pad_axes: str = None, phonemizer: str = None) -> str:
+                pad_axes: str = None, phonemizer: str = None, sign_key: str = None) -> str:
     """Exports whatever `model_path` names to `output_path`. `task`/`model` are optional overrides --
     with neither, both axes are auto-detected; with `task` alone, detection is restricted to that task's
     recognizers; `model` requires `task` (it names one specific recognizer within it). `quantize` names
     a GGML type for the weights that are eligible for one; unset falls back to $LOOM_QUANTIZE.
     `isolate_phases` converts each phase of a multi-phase model in its own process; unset falls back to
     $LOOM_PHASE_ISOLATION. `pad_axes` is "auto" or "off" for ADR-081's weight-axis pad; unset falls back
-    to $LOOM_PAD_AXES, else "auto". Returns `output_path`."""
+    to $LOOM_PAD_AXES, else "auto". `sign_key` is a secret key (`loom-sign keygen`) to sign the export and
+    each companion with, writing `<file>.sig` beside it (loom.cpp ADR-148); unset falls back to
+    $LOOM_SIGN_KEY, else no signature. Returns `output_path`."""
     if model is not None and task is None:
         raise ValueError("--model requires --task (which family's recognizer to look up)")
+    # Loaded before the export, not after it: a wrong path or a missing `cryptography` should cost a
+    # second, not the hour a large export takes.
+    sign_key = sign_key or os.environ.get("LOOM_SIGN_KEY") or None
+    secret = None
+    if sign_key:
+        from .signing import load_key
+
+        secret = load_key(sign_key)
     if quantize:
         quantize = validate_quantize(quantize)
 
@@ -123,7 +134,13 @@ def main_export(model_path: str, output_path: str, task: str = None, model: str 
             # 10's talker ships a codec that is one), so a caller who needed the flag for the primary
             # needs it for what the primary drags along.
             main_export(str(companion.checkpoint), destination, quantize=quantize, companions=True,
-                        isolate_phases=isolate_phases, pad_axes=pad_axes)
+                        isolate_phases=isolate_phases, pad_axes=pad_axes, sign_key=sign_key)
+    # Last, so the signature is of the file as it will be published: anything that wrote to it after
+    # would leave a `.sig` the engine refuses (a file that is not the one signed).
+    if secret is not None:
+        from .signing import sign_file
+
+        print(f"Signed: {sign_file(primary, secret)}")
     return primary
 
 
@@ -168,12 +185,18 @@ def main():
              "is written beside this one -- they stay two files, which is what a codec being shared "
              "and the codes being the useful intermediate buy you.",
     )
+    parser.add_argument(
+        "--sign-key", default=None, metavar="NAME.key",
+        help="Sign the export (and each companion) with this secret key, writing <file>.sig beside it, "
+             "which the engine requires by default (loom.cpp ADR-148). Make a key pair with "
+             "`loom-sign keygen NAME`. Default: $LOOM_SIGN_KEY, else unsigned.",
+    )
     args = parser.parse_args()
 
     output_path = main_export(args.model_path, args.output, task=args.task, model=args.model,
                               quantize=args.quantize, companions=not args.no_companions,
                               isolate_phases=args.isolate_phases or None, pad_axes=args.pad_axes,
-                              phonemizer=args.phonemizer)
+                              phonemizer=args.phonemizer, sign_key=args.sign_key)
     print(f"SUCCESS! Exported to: {output_path}")
 
 
