@@ -160,6 +160,32 @@ class WeightPacking:
         return self
 
 
+def write_phoneme_table(w, table: dict) -> None:
+    """`tokenizer.ggml.*` for a phoneme vocabulary; `loom::PhonemeVocab` reads it back."""
+    symbols, ids = table["symbols"], table["ids"]
+    tokens = [f"<unused{i}>" for i in range(max(ids) + 1)]
+    for symbol, token_id in zip(symbols, ids):
+        tokens[token_id] = symbol
+    w.add_string("tokenizer.ggml.model", "phonemes")
+    w.add_array("tokenizer.ggml.tokens", tokens)
+    # The assembly around the lookup, which is a property of this checkpoint and not of the
+    # table: piper builds [BOS, p1, blank, p2, ..., pn, blank, EOS]. Declared so the engine
+    # applies it and no caller reimplements it.
+    w.add_int32("tokenizer.ggml.phoneme.bos_id", int(table["bos"]))
+    w.add_int32("tokenizer.ggml.phoneme.eos_id", int(table["eos"]))
+    w.add_int32("tokenizer.ggml.phoneme.blank_id", int(table["blank"]))
+    w.add_bool("tokenizer.ggml.phoneme.interleave_blank", bool(table["interleave_blank"]))
+    # piper-phonemize's build puts a blank right after BOS as well; a model trained through it
+    # declares so. Written only when true, so every file before this key is byte-identical.
+    if table.get("blank_after_bos"):
+        w.add_bool("tokenizer.ggml.phoneme.blank_after_bos", True)
+    # A grapheme table after the phones in the same embedding (loom.cpp ADR-150).
+    if "grapheme_tokens" in table:
+        w.add_array("tokenizer.ggml.grapheme.tokens", table["grapheme_tokens"])
+        w.add_int32("tokenizer.ggml.grapheme.first_id", int(table["grapheme_first_id"]))
+        w.add_int32("tokenizer.ggml.grapheme.space_id", int(table["grapheme_space_id"]))
+
+
 class LoomGGUFExporter:
     # A mapping from standard/custom MIL op_types to Loom's C++ register_op primitives.
     OP_MAP = {
@@ -3567,23 +3593,7 @@ class LoomGGUFExporter:
         # with empty strings that would all collide on lookup.
         table = self.kwargs.get("phoneme_table") or {}
         if table:
-            symbols, ids = table["symbols"], table["ids"]
-            tokens = [f"<unused{i}>" for i in range(max(ids) + 1)]
-            for symbol, token_id in zip(symbols, ids):
-                tokens[token_id] = symbol
-            w.add_string("tokenizer.ggml.model", "phonemes")
-            w.add_array("tokenizer.ggml.tokens", tokens)
-            # The assembly around the lookup, which is a property of this checkpoint and not of the
-            # table: piper builds [BOS, p1, blank, p2, ..., pn, blank, EOS]. Declared so the engine
-            # applies it and no caller reimplements it.
-            w.add_int32("tokenizer.ggml.phoneme.bos_id", int(table["bos"]))
-            w.add_int32("tokenizer.ggml.phoneme.eos_id", int(table["eos"]))
-            w.add_int32("tokenizer.ggml.phoneme.blank_id", int(table["blank"]))
-            w.add_bool("tokenizer.ggml.phoneme.interleave_blank", bool(table["interleave_blank"]))
-            # piper-phonemize's build puts a blank right after BOS as well; a model trained through it
-            # declares so. Written only when true, so every file before this key is byte-identical.
-            if table.get("blank_after_bos"):
-                w.add_bool("tokenizer.ggml.phoneme.blank_after_bos", True)
+            write_phoneme_table(w, table)
 
         tokenizer_dir = self.kwargs.get("tokenizer_dir") or os.environ.get("LOOM_TOKENIZER_DIR")
         if tokenizer_dir:

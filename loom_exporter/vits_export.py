@@ -52,8 +52,10 @@ Usage:
 """
 import math
 import importlib
+import json
 import os
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
@@ -464,7 +466,50 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         contract = super().contract()
         contract["text.frontend"] = "phonemes"
         contract["text.phoneme_alphabet"] = "ipa"
+        phonevits = self.phonevits_config()
+        if phonevits:
+            # loom.cpp ADR-150: a voice with a grapheme table reads text as written by default.
+            contract["text.default_input"] = "graphemes"
+            # phoonnx states the alphabet of the phone symbols, which is not always IPA.
+            if "alphabet" not in phonevits:
+                raise ValueError(f"{self.voice_config_path()}: a PhoneVITS config states its `alphabet`")
+            contract["text.phoneme_alphabet"] = phonevits["alphabet"]
         return contract
+
+    def phonevits_config(self):
+        """The voice config when it is a phoonnx PhoneVITS config, else None. None also for a config
+        object built with no voice beside it, which only a contract test does."""
+        try:
+            data = self.voice_config()
+        except FileNotFoundError:
+            return None
+        return data if data.get("engine") == "phonevits" else None
+
+    def voice_config_path(self) -> Path:
+        """The voice config JSON beside the checkpoint."""
+        phoonnx = Path(self.checkpoint_path).parent / "phoonnx.json"
+        config = Path(str(self.checkpoint_path) + ".json")
+        if phoonnx.is_file():
+            # The only config of a phoonnx voice that declares its framing, so it wins over the
+            # Piper-format copies beside it.
+            config = phoonnx
+        elif not config.is_file():
+            # A voice's config sits beside its checkpoint; piper names it `<voice>.onnx.json` and the
+            # trainer's own `.ckpt` has it one directory up. Look for the single JSON rather than
+            # pinning one layout, and say so plainly when there is not exactly one.
+            candidates = sorted(Path(self.checkpoint_path).parent.glob("*.json"))
+            if len(candidates) != 1:
+                raise FileNotFoundError(
+                    f"expected one voice config JSON beside {self.checkpoint_path} to read "
+                    f"`phoneme_id_map` from, found {len(candidates)}: {[c.name for c in candidates]}"
+                )
+            config = candidates[0]
+        return config
+
+    def voice_config(self) -> dict:
+        import json
+
+        return json.loads(self.voice_config_path().read_text())
 
     def phoneme_table(self) -> dict:
         """Piper's own `phoneme_id_map`, read off the voice's config JSON beside the checkpoint.
@@ -483,32 +528,18 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         LibriSpeech sentences through miro fell from 14.9% to 13.2% with espeak-ng's phonemes and from
         29.4% to 25.5% through the text door (ipa-dict), 2026-10-10.
         """
-        import json
-
-        phoonnx = Path(self.checkpoint_path).parent / "phoonnx.json"
-        config = Path(str(self.checkpoint_path) + ".json")
-        if phoonnx.is_file():
-            # The only config of a phoonnx voice that declares its framing, so it wins over the
-            # Piper-format copies beside it.
-            config = phoonnx
-        elif not config.is_file():
-            # A voice's config sits beside its checkpoint; piper names it `<voice>.onnx.json` and the
-            # trainer's own `.ckpt` has it one directory up. Look for the single JSON rather than
-            # pinning one layout, and say so plainly when there is not exactly one.
-            candidates = sorted(Path(self.checkpoint_path).parent.glob("*.json"))
-            if len(candidates) != 1:
-                raise FileNotFoundError(
-                    f"expected one voice config JSON beside {self.checkpoint_path} to read "
-                    f"`phoneme_id_map` from, found {len(candidates)}: {[c.name for c in candidates]}"
-                )
-            config = candidates[0]
-
-        data = json.loads(config.read_text())
+        config = self.voice_config_path()
+        data = self.voice_config()
         # Piper writes `{symbol: [id]}`; phoonnx writes `{symbol: id}`.
         id_map = {sym: ids if isinstance(ids, list) else [ids]
                   for sym, ids in data["phoneme_id_map"].items()}
-        if config.name == "phoonnx.json":
+        # phoonnx's PhoneVITS voice: phone ids first, grapheme ids after them, in one embedding.
+        phonevits = data.get("engine") == "phonevits"
+        if config.name == "phoonnx.json" or phonevits:
             check_piper_framing(config, data, id_map)
+        if phonevits:
+            return {**phonevits_table(config, data), "bos": 1, "eos": 2, "blank": 0,
+                    "interleave_blank": True, "blank_after_bos": True}
         multi = {sym: ids for sym, ids in id_map.items() if len(ids) != 1}
         if multi:
             raise ValueError(
@@ -690,10 +721,68 @@ def check_piper_framing(config: Path, data: dict, id_map: dict) -> None:
             f"[BOS, blank, p1, blank, ..., pn, blank, EOS] with BOS 1, EOS 2 and blank 0")
 
 
+def _symbols_by_id(config: Path, map_key: str, id_map: dict) -> tuple:
+    """The symbols of one map in id order, and the first id. Refuses an id clash or gap."""
+    by_id: dict = {}
+    for symbol, ids in id_map.items():
+        ids = ids if isinstance(ids, list) else [ids]
+        if len(ids) != 1:
+            raise ValueError(f"{config}: {map_key} gives {symbol!r} the ids {ids}, not one id")
+        if ids[0] in by_id:
+            raise ValueError(f"{config}: {map_key} gives id {ids[0]} to {by_id[ids[0]]!r} and {symbol!r}")
+        by_id[ids[0]] = symbol
+    first, last = min(by_id), max(by_id)
+    gaps = sorted(set(range(first, last + 1)) - set(by_id))
+    if gaps:
+        raise ValueError(f"{config}: {map_key} has no symbol for the ids {gaps[:8]}")
+    return [by_id[i] for i in range(first, last + 1)], first
+
+
+def phonevits_table(config: Path, data: dict) -> dict:
+    """The phone table and the grapheme table of a PhoneVITS voice (loom.cpp ADR-150).
+
+    Refuses what the engine's grapheme reading cannot reproduce."""
+    if not data.get("grapheme_id_map"):
+        raise ValueError(f"{config}: a PhoneVITS config has a `grapheme_id_map` with one entry or more")
+    phones, first_phone = _symbols_by_id(config, "phoneme_id_map", data["phoneme_id_map"])
+    graphemes, first_id = _symbols_by_id(config, "grapheme_id_map", data["grapheme_id_map"])
+    if first_phone != 0:
+        raise ValueError(f"{config}: the first phone id is {first_phone}, not 0")
+    if first_id < len(phones):
+        raise ValueError(f"{config}: grapheme id {first_id} is not above the last phone id {len(phones) - 1}")
+    for grapheme in graphemes:
+        if len(grapheme) != 1 or unicodedata.normalize("NFC", grapheme) != grapheme:
+            raise ValueError(f"{config}: the grapheme {grapheme!r} is not one NFC codepoint")
+    if " " not in phones:
+        raise ValueError(f'{config}: phoneme_id_map has no " ", the id each whitespace character gives')
+    casing = data.get("text_casing", "ignore")
+    if casing != "ignore":
+        raise NotImplementedError(
+            f"{config}: text_casing is {casing!r}; the engine reads the text with its case as written, "
+            f"so this export accepts only 'ignore'")
+    if data.get("inference", {}).get("add_diacritics"):
+        raise NotImplementedError(
+            f"{config}: inference.add_diacritics is true; the engine has no diacritizer, and written "
+            f"text would reach the voice without the diacritics it was trained on")
+    return {
+        "symbols": phones,
+        "ids": list(range(len(phones))),
+        "grapheme_tokens": graphemes,
+        "grapheme_first_id": first_id,
+        "grapheme_space_id": phones.index(" "),
+    }
+
+
 def check_ids_fit(table: dict, n_rows: int) -> None:
-    """An id at or past the embedding's row count reaches the engine as an out-of-range GET_ROWS."""
+    """An id at or past the embedding's row count reaches the engine as an out-of-range GET_ROWS.
+
+    Grapheme ids index the same embedding as phone ids."""
     if max(table["ids"]) >= n_rows:
         raise ValueError(f"the phoneme map has id {max(table['ids'])}, but the embedding has {n_rows} rows")
+    if "grapheme_tokens" in table:
+        last = table["grapheme_first_id"] + len(table["grapheme_tokens"]) - 1
+        if last >= n_rows:
+            raise ValueError(f"the grapheme map has id {last}, but the embedding has {n_rows} rows")
 
 
 def _is_vits(path: Path) -> bool:
