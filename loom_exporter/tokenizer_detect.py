@@ -129,6 +129,9 @@ _CHKHSH_TO_LLAMA_PRE: dict[str, str] = {
     "2085e1638f6c377a0aa4ead21b27bb4cb941bf800df86ed391011769c1758dfb": "exaone4",
     "a1e163ecab2e718a4c829d1148b6e86824ec36163bb71941c3dca9cd5ac25756": "mellum",
     "a0b64b4385f123663873756336c085744376d015ff328bb1d901598f63c44152": "modern-bert",
+    # Not in llama.cpp's table: the same tokenizer as the line above, without its closing [SEP] (the Ettin
+    # decoders). The hash covers the framing ids too, so the framing alone changes it.
+    "62a76a6fecc042bfb089bfb5418873c2b751584c918a5d2597cf79582cd30e5c": "modern-bert",
     "49fc0303c9e0d2c2c565c510f64b2d9b271276acdcdadff733249eda9f7d59df": "afmoe",
     "9b1be57e70d20d9501b2b3186e792d81181ae36ada3903c26f9fea418cf87206": "bailingmoe2",
     "53e325976a6e142379c19b09afcae354f2f496f147afa8f9e189a33fe4e3024e": "granite-docling",

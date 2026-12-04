@@ -99,6 +99,8 @@ class LMCausalModelExportConfig(LoomExportConfig):
     max_seq_len: int = 4096
     # Resolved from the checkpoint by `load_model()` when `architecture` was not given.
     _resolved_architecture: Optional[str] = None
+    # `model.config.to_dict()`, kept by `load_model()` for `_attention_windows`.
+    _loaded_config: Optional[dict] = None
 
     # P4.0.5's standing rule. This family is the one where "unchecked" is the honest answer for almost
     # every field, and saying so once is worth more than a link that checks a weaker property while
@@ -141,11 +143,16 @@ class LMCausalModelExportConfig(LoomExportConfig):
             "export_architecture() can read it back. It exists as a field only because the config is a "
             "dataclass."
         ),
+        "_loaded_config": Unchecked(
+            "not a declaration either: the checkpoint's own config as transformers resolved it, cached by "
+            "load_model() for _attention_windows()."
+        ),
     }
 
     def load_model(self):
         print(f"Loading model from {self.model_dir}...")
         model = AutoModelForCausalLM.from_pretrained(self.model_dir, torch_dtype=torch.float32).eval()
+        self._loaded_config = model.config.to_dict()
         self._resolved_architecture = self.architecture or getattr(model.config, "model_type", None)
         if not self._resolved_architecture:
             raise ValueError(
@@ -205,7 +212,12 @@ class LMCausalModelExportConfig(LoomExportConfig):
         a comment: below the window a banded mask and a causal one are identical, so a model traced at
         `dummy_seq_len < sliding_window` looks correct and only diverges past it.
         """
-        cfg = _hf_config(Path(self.model_dir))
+        # The LOADED config, not the raw `config.json`, because a checkpoint may leave the window for its
+        # config class to derive: ModernBERT's decoder (Ettin) writes `local_attention: 128` and no
+        # `sliding_window`, and its class halves the one into the other. Read raw, every local layer
+        # exported as full attention: 90 of 240 greedy picks wrong on ettin-decoder-17m, with the first
+        # 64 positions matching to 5e-5. The raw file is the fallback for a config built without loading.
+        cfg = self._loaded_config or _hf_config(Path(self.model_dir))
         if not cfg:
             return None
         window = cfg.get("sliding_window")

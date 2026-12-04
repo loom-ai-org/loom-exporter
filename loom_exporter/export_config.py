@@ -260,6 +260,9 @@ class LoomExportConfig:
             # ship the WordPiece vocabulary that encodes it, so a host can offer a text door with no
             # step happening outside the engine.
             "token-classification": ("text", "class"),
+            # `class` too: a masked LM chooses between the classes of its own vocabulary, one choice per
+            # [MASK] (`output.granularity = "mask"`, loom.cpp ADR-151).
+            "fill-mask": ("text", "class"),
             # Family 13. Its config writes its own contract (the granularity and frame rate are
             # per-leaf), so these two are what a config built outside it would declare.
             "audio-classification": ("audio", "class"),
