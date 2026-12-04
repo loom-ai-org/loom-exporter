@@ -192,8 +192,15 @@ def _spm_dummy_prefix(tokenizer_json: dict) -> bool:
 
 
 def write_bpe_vocab(writer: GGUFWriter, tokenizer_dir: str, pre_type: str = "qwen2",
-                    eos_token_ids: list[int] | None = None, tokenizer_model: str = "gpt2") -> None:
-    """`tokenizer_model` names the scheme for a front end that WRAPS this byte-level BPE and so has a
+                    eos_token_ids: list[int] | None = None, tokenizer_model: str = "gpt2",
+                    framing: str | None = None) -> None:
+    """`framing="encoder"` writes a masked LM's framing: `[CLS] text [SEP]`, with CLS under the BOS key as
+    `wordpiece_tokenizer_export` writes it, and the [MASK] id a host looks for in its own text. Named by the
+    family: such a tokenizer's config says `cls_token` and no `bos_token`, and states the framing itself
+    only in a post-processor template, which a decoder's config may override (Ettin's decoders ship the
+    same template and encode without the [SEP]).
+
+    `tokenizer_model` names the scheme for a front end that WRAPS this byte-level BPE and so has a
     tag of its own ("cosyvoice3", whose `loom::CosyVoice3Vocab` reads everything below unchanged)."""
     tok_dir = Path(tokenizer_dir)
     tokenizer_json = json.loads(_tokenizer_json_text(tok_dir))
@@ -264,7 +271,19 @@ def write_bpe_vocab(writer: GGUFWriter, tokenizer_dir: str, pre_type: str = "qwe
         # did.
         writer.add_eos_token_id(eos_ids[0])
         writer.add_array("tokenizer.ggml.eos_token_ids", eos_ids)
-    writer.add_add_bos_token(bool(config.get("add_bos_token", False)))
+    if framing == "encoder":
+        writer.add_bos_token_id(_token_id(config["cls_token"]))
+        writer.add_sep_token_id(_token_id(config["sep_token"]))
+        writer.add_mask_token_id(_token_id(config["mask_token"]))
+        writer.add_bool("tokenizer.ggml.add_sep_token", True)
+    elif framing is not None:
+        raise ValueError(f"framing={framing!r}: 'encoder' is the only framing there is")
+    writer.add_add_bos_token(framing == "encoder" or bool(config.get("add_bos_token", False)))
+    # An added token with `lstrip` swallows the whitespace before it: "is [MASK]." encodes with no space
+    # piece in front of the mask. Written only when there is one, so no other file changes.
+    lstrip_ids = [t["id"] for t in added_tokens if t.get("lstrip")]
+    if lstrip_ids:
+        writer.add_array("tokenizer.ggml.lstrip_token_ids", lstrip_ids)
     # Written only when true, so Gemma 3's file -- the same shape, no prefix -- is byte-identical.
     if pre_type in SPM_BYTE_FALLBACK_PRES and _spm_dummy_prefix(tokenizer_json):
         writer.add_add_space_prefix(True)

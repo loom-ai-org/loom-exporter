@@ -3235,7 +3235,8 @@ class LoomGGUFExporter:
                 from transformers import AutoTokenizer
                 pre_type = detect_loom_pre_type(AutoTokenizer.from_pretrained(tokenizer_dir))
             write_bpe_vocab(w, tokenizer_dir, pre_type=pre_type,
-                             eos_token_ids=self.kwargs.get("eos_token_ids"))
+                             eos_token_ids=self.kwargs.get("eos_token_ids"),
+                             framing=self.kwargs.get("tokenizer_framing"))
             # P4.23. Declared by the family rather than attempted for every BPE tokenizer: a chat
             # template is a property of a model that HOLDS a conversation, and Whisper's tokenizer
             # directory is a BPE one too. The causal-LM family is the only one that sets it today, and

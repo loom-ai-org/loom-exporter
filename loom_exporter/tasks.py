@@ -125,6 +125,14 @@ TASKS: Dict[str, TaskSpec] = {
             base_config="token_classification_export:TokenClassificationExportConfig",
         ),
         TaskSpec(
+            name="fill-mask",
+            summary=(
+                "Text-with-[MASK]s-in/likeliest-tokens-per-mask-out: a masked language model, which also "
+                "answers with its encoder's rows as embeddings (loom.cpp ADR-151). ModernBERT (Ettin)."
+            ),
+            base_config="masked_lm_export:MaskedLMExportConfig",
+        ),
+        TaskSpec(
             name="audio-classification",
             summary=(
                 "Audio-in/class-distribution-out, once per clip (language id) or once per encoder "

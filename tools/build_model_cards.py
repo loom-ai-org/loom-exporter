@@ -436,6 +436,48 @@ Dutch speaker (CML-TTS) whose clip ships with no licence of its own.""",
             "**English only.**",
     )
 
+
+_ETTIN_KINDS = {
+    "encoder": ("Encoder", "a ModernBERT encoder trained as a masked language model"),
+    "enc-from-dec": ("Encoder from Decoder",
+                     "the Ettin decoder of this size trained further as a masked language model"),
+    "decoder": ("Decoder", "ModernBERT's architecture trained as a causal language model"),
+}
+
+
+def _ettin_card(kind: str, size: str) -> ModelCard:
+    label, what = _ETTIN_KINDS[kind]
+    decoder = kind == "decoder"
+    params = size.upper()
+    common = (
+        "A base model, English only, trained on upstream's open 2-trillion-token mixture. It has not been tuned to "
+        "follow instructions, and it will state wrong things with confidence, the small sizes most of all."
+    )
+    return ModelCard(
+        slug=f"ettin-{kind}-{size}", checkpoint=Path(f"ettin/ettin-{kind}-{size}"),
+        task_type="text-generation" if decoder else "fill-mask",
+        base_repo=f"jhu-clsp/ettin-{kind}-{size}", license_id="mit", language=["en"],
+        title=f"Ettin {label} {params}",
+        summary=f"JHU CLSP's Ettin {label} {params}: {what}. Exported for loom.cpp."
+                + ("" if decoder else " It fills `[MASK]`s and gives one embedding per token."),
+        limitations=common + (
+            " It continues a prompt; there is no chat template.\n\nThis export holds 4096 tokens of prompt and "
+            "answer together. The checkpoint was trained to 7999."
+            if decoder else
+            (
+                "\n\n**These checkpoints predict a masked word one position early.** They were decoders first and "
+                "kept the one-token offset: the word for a `[MASK]` is predicted at the token before it, and the "
+                "mask's own position predicts the word after. This file reads the right one. transformers' "
+                "`fill-mask` pipeline reads at the mask, and answers \".\" for the sentence above."
+                if kind == "enc-from-dec" else "")
+            + "\n\nEach `[MASK]` is filled on its own: with two in one text, the best word for each may not fit "
+            "together. The embeddings are a base encoder's features, meant as input to a head you train. They are "
+            "not tuned for search or similarity.\n\nA text can be up to 7999 tokens, and the memory needed grows "
+            "with the square of its length."
+        ),
+    )
+
+
 CATALOG = [
     ModelCard(
         slug="qwen3-0.6b-base", checkpoint=Path("qwen3-0.6b-base"),
@@ -480,6 +522,11 @@ CATALOG = [
         language=[], language_note="trained on 140+ languages per the upstream model card; no ISO tag list published",
         title="Gemma 3 270M IT", summary="Google's Gemma 3 270M instruction-tuned LM, exported for loom.cpp.",
     ),
+    # The Ettin suite (jhu-clsp, MIT): ModernBERT trained as encoder and as decoder on the same data, six
+    # sizes of each, plus the encoders made from the decoders. One tokenizer and one recipe, so the cards
+    # differ in the size and in which of the three a file is.
+    *(_ettin_card(kind, size) for kind in ("encoder", "enc-from-dec", "decoder")
+      for size in ("17m", "32m", "68m", "150m", "400m", "1b")),
     ModelCard(
         slug="whisper-small", checkpoint=Path("whisper-small"),
         task_type="automatic-speech-recognition",
@@ -3245,6 +3292,23 @@ print(result.labels)
 raw = model.text2class.infer("My name is Wolfgang and I live in Berlin", strip_special=False)
 print(len(raw), "rows including [CLS] and [SEP], against", len(result), "without")
 """,
+    # A masked language model (loom.cpp ADR-151): one file, two interfaces. The sentence is fixed so the
+    # release gate can expect a word.
+    "fill-mask": """import loom
+
+model = loom.Model.from_pretrained("{repo_id}")
+
+# The likeliest words for each [MASK], best first. `top_k` sets how many (5 by default).
+fills = model.text2class.infer("The capital of France is [MASK].")
+for piece, probability, token in fills[0].candidates:
+    print(repr(piece), round(probability, 3))
+print(fills.text)  # the sentence with its likeliest word in place
+
+# The same file's encoder: one vector per token, [CLS] and [SEP] included.
+embeddings = model.text2embeddings.infer("The capital of France is Paris.")
+print(len(embeddings), "tokens x", embeddings.dim)
+vector = embeddings.mean()  # one vector for the whole text
+""",
     # The same door on a checkpoint whose classes are punctuation MARKS rather than entity TAGS, and
     # the first card in this set whose model is not English-only or WordPiece. Its sentence is fixed for
     # the reason every other one is -- the release gate reads the card's own output back and grades it --
@@ -4167,6 +4231,13 @@ def _declares_quiet_split(fields) -> bool:
     return "loom.asr.split_max_samples" in fields
 
 
+def _reads_top_k_rows(fields) -> bool:
+    """A masked LM's driver (ADR-151): `loom.top_k_row`, beside the `[MASK]` whitespace rule and the second
+    interface, which came with it."""
+    field = fields.get("model.driver_script")
+    return field is not None and b"loom.top_k_row" in bytes(field.parts[field.data[0]])
+
+
 def _driver_samples_untempered(fields) -> bool:
     """A driver that asks `loom.sample_row` to truncate before the temperature (ADR-095)."""
     field = fields.get("model.driver_script")
@@ -4194,6 +4265,11 @@ FEATURE_FIRST_RUNTIME = [
      "and the G2P language following it",
      "an older loom-py looks for a voice file of that name and fails; without `voice=` the file speaks its "
      "first voice"),
+    # Not released yet (2026-12-04): the number is what the next release is expected to be called. Check it
+    # against the release before building these cards.
+    (_reads_top_k_rows, "1.1.0", "filling `[MASK]`s and text embeddings",
+     "an older engine stops with `attempt to call field 'top_k_row' (a nil value)`, and an older loom-py has "
+     "no `text2embeddings`"),
     (_driver_samples_untempered, "1.0.0rc20", "the sampler's untempered top-k/top-p and dropped crossing id",
      "an older engine ignores both options and samples with `transformers'` truncation instead -- it "
      "still speaks, from a slightly different distribution"),
