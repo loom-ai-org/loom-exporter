@@ -54,6 +54,7 @@ import math
 import importlib
 import os
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
@@ -464,6 +465,10 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         contract = super().contract()
         contract["text.frontend"] = "phonemes"
         contract["text.phoneme_alphabet"] = "ipa"
+        # loom.cpp ADR-150: a voice with a grapheme table reads text as written by default. Only a
+        # baked checkpoint (phoonnx's PhoneVITS export) can have one, and only its config is read here.
+        if str(self.checkpoint_path).endswith(".baked.ckpt") and "grapheme_tokens" in self.phoneme_table():
+            contract["text.default_input"] = "graphemes"
         return contract
 
     def voice_config_path(self) -> Path:
@@ -514,9 +519,11 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         # Piper writes `{symbol: [id]}`; phoonnx writes `{symbol: id}`.
         id_map = {sym: ids if isinstance(ids, list) else [ids]
                   for sym, ids in data["phoneme_id_map"].items()}
-        if config.name == "phoonnx.json" or data.get("engine") == "phonevits":
+        # phoonnx's PhoneVITS voice: phone ids first, grapheme ids after them, in one embedding.
+        phonevits = data.get("engine") == "phonevits"
+        if config.name == "phoonnx.json" or phonevits:
             check_piper_framing(config, data, id_map)
-        if data.get("engine") == "phonevits":
+        if phonevits:
             return {**phonevits_table(config, data), "bos": 1, "eos": 2, "blank": 0,
                     "interleave_blank": True, "blank_after_bos": True}
         multi = {sym: ids for sym, ids in id_map.items() if len(ids) != 1}
@@ -700,53 +707,66 @@ def check_piper_framing(config: Path, data: dict, id_map: dict) -> None:
             f"[BOS, blank, p1, blank, ..., pn, blank, EOS] with BOS 1, EOS 2 and blank 0")
 
 
-def phonevits_table(config: Path, data: dict) -> dict:
-    """A PhoneVITS voice's one id space: phones and graphemes, each id once, with its kind.
-
-    The same character can be a phone and a grapheme, with two ids; `symbol_kinds` tells them apart.
-    Phone ids come first, so `PhonemeVocab`'s first-id-wins lookup of a repeated symbol is the phone."""
-    kinds = {"phone": 0, "grapheme": 1}
+def _symbols_by_id(config: Path, map_key: str, id_map: dict) -> tuple:
+    """The symbols of one map in id order, and the first id. Refuses an id clash or gap."""
     by_id: dict = {}
-    for kind, map_key in (("phone", "phoneme_id_map"), ("grapheme", "grapheme_id_map")):
-        for symbol, ids in data[map_key].items():
-            ids = ids if isinstance(ids, list) else [ids]
-            if len(ids) != 1:
-                raise ValueError(f"{config.name}: {map_key} gives {symbol!r} the ids {ids}, not one id")
-            if ids[0] in by_id:
-                raise ValueError(f"{config.name}: id {ids[0]} is both {by_id[ids[0]]} and {(symbol, kind)}")
-            by_id[ids[0]] = (symbol, kind)
-    num_symbols = data["num_symbols"]
-    if sorted(by_id) != list(range(num_symbols)):
-        missing = sorted(set(range(num_symbols)) - set(by_id))
-        extra = sorted(set(by_id) - set(range(num_symbols)))
-        raise ValueError(f"{config.name}: the maps do not fill ids 0..{num_symbols - 1} "
-                         f"(no symbol for {missing[:8]}, past num_symbols: {extra[:8]})")
-    declared = {int(i): kind for i, kind in data["symbol_kinds"].items()}
-    wrong = sorted(i for i, (_, kind) in by_id.items() if declared.get(i) != kind)
-    if wrong:
-        raise ValueError(f"{config.name}: symbol_kinds disagrees with the maps for the ids {wrong[:8]}")
-    last_phone = max(i for i, (_, kind) in by_id.items() if kind == "phone")
-    first_grapheme = min((i for i, (_, kind) in by_id.items() if kind == "grapheme"), default=num_symbols)
-    if first_grapheme < last_phone:
-        raise ValueError(f"{config.name}: grapheme id {first_grapheme} is below phone id {last_phone}")
-    if data["phoneme_id_map"].get(" ") is None:
-        raise ValueError(f"{config.name}: phoneme_id_map has no word blank (\" \")")
-    word_blank = data["phoneme_id_map"][" "]
+    for symbol, ids in id_map.items():
+        ids = ids if isinstance(ids, list) else [ids]
+        if len(ids) != 1:
+            raise ValueError(f"{config}: {map_key} gives {symbol!r} the ids {ids}, not one id")
+        if ids[0] in by_id:
+            raise ValueError(f"{config}: {map_key} gives id {ids[0]} to {by_id[ids[0]]!r} and {symbol!r}")
+        by_id[ids[0]] = symbol
+    first, last = min(by_id), max(by_id)
+    gaps = sorted(set(range(first, last + 1)) - set(by_id))
+    if gaps:
+        raise ValueError(f"{config}: {map_key} has no symbol for the ids {gaps[:8]}")
+    return [by_id[i] for i in range(first, last + 1)], first
+
+
+def phonevits_table(config: Path, data: dict) -> dict:
+    """The phone table and the grapheme table of a PhoneVITS voice (loom.cpp ADR-150).
+
+    Refuses what the engine's grapheme reading cannot reproduce."""
+    phones, first_phone = _symbols_by_id(config, "phoneme_id_map", data["phoneme_id_map"])
+    graphemes, first_id = _symbols_by_id(config, "grapheme_id_map", data["grapheme_id_map"])
+    if first_phone != 0:
+        raise ValueError(f"{config}: the first phone id is {first_phone}, not 0")
+    if first_id < len(phones):
+        raise ValueError(f"{config}: grapheme id {first_id} is not above the last phone id {len(phones) - 1}")
+    for grapheme in graphemes:
+        if len(grapheme) != 1 or unicodedata.normalize("NFC", grapheme) != grapheme:
+            raise ValueError(f"{config}: the grapheme {grapheme!r} is not one NFC codepoint")
+    if " " not in phones:
+        raise ValueError(f'{config}: phoneme_id_map has no " ", the id each whitespace character gives')
+    casing = data.get("text_casing", "ignore")
+    if casing != "ignore":
+        raise NotImplementedError(
+            f"{config}: text_casing is {casing!r}; the engine reads the text with its case as written, "
+            f"so this export accepts only 'ignore'")
+    if data.get("inference", {}).get("add_diacritics"):
+        raise NotImplementedError(
+            f"{config}: inference.add_diacritics is true; the engine has no diacritizer, and written "
+            f"text would reach the voice without the diacritics it was trained on")
     return {
-        "symbols": [by_id[i][0] for i in range(num_symbols)],
-        "ids": list(range(num_symbols)),
-        "symbol_kinds": [kinds[by_id[i][1]] for i in range(num_symbols)],
-        "word_blank": word_blank[0] if isinstance(word_blank, list) else word_blank,
-        "text_casing": data.get("text_casing", "ignore"),
-        "input_modes": list(data["input_modes"]),
-        "phoneme_type": str(data["phoneme_type"]),
+        "symbols": phones,
+        "ids": list(range(len(phones))),
+        "grapheme_tokens": graphemes,
+        "grapheme_first_id": first_id,
+        "grapheme_space_id": phones.index(" "),
     }
 
 
 def check_ids_fit(table: dict, n_rows: int) -> None:
-    """An id at or past the embedding's row count reaches the engine as an out-of-range GET_ROWS."""
+    """An id at or past the embedding's row count reaches the engine as an out-of-range GET_ROWS.
+
+    Grapheme ids index the same embedding as phone ids."""
     if max(table["ids"]) >= n_rows:
         raise ValueError(f"the phoneme map has id {max(table['ids'])}, but the embedding has {n_rows} rows")
+    if "grapheme_tokens" in table:
+        last = table["grapheme_first_id"] + len(table["grapheme_tokens"]) - 1
+        if last >= n_rows:
+            raise ValueError(f"the grapheme map has id {last}, but the embedding has {n_rows} rows")
 
 
 def _is_vits(path: Path) -> bool:

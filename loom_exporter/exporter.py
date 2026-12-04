@@ -162,8 +162,6 @@ class WeightPacking:
 
 def write_phoneme_table(w, table: dict) -> None:
     """`tokenizer.ggml.*` for a phoneme vocabulary; `loom::PhonemeVocab` reads it back."""
-    from gguf import GGUFValueType
-
     symbols, ids = table["symbols"], table["ids"]
     tokens = [f"<unused{i}>" for i in range(max(ids) + 1)]
     for symbol, token_id in zip(symbols, ids):
@@ -181,16 +179,11 @@ def write_phoneme_table(w, table: dict) -> None:
     # declares so. Written only when true, so every file before this key is byte-identical.
     if table.get("blank_after_bos"):
         w.add_bool("tokenizer.ggml.phoneme.blank_after_bos", True)
-    # A PhoneVITS voice: one id space of phones (0) and graphemes (1), the same character
-    # possibly in both. The grapheme lookup reads the kinds; text mode frames with no blanks.
-    if "symbol_kinds" in table:
-        w.add_key_value("tokenizer.ggml.phoneme.symbol_kinds", table["symbol_kinds"],
-                        GGUFValueType.ARRAY, sub_type=GGUFValueType.UINT8)
-        w.add_int32("tokenizer.ggml.phoneme.word_blank_id", int(table["word_blank"]))
-        w.add_string("tokenizer.ggml.phoneme.text_casing", table["text_casing"])
-        w.add_string("loom.model.engine", "phonevits")
-        w.add_array("loom.text.input_modes", table["input_modes"])
-        w.add_string("loom.text.phoneme_type", table["phoneme_type"])
+    # A grapheme table after the phones in the same embedding (loom.cpp ADR-150).
+    if "grapheme_tokens" in table:
+        w.add_array("tokenizer.ggml.grapheme.tokens", table["grapheme_tokens"])
+        w.add_int32("tokenizer.ggml.grapheme.first_id", int(table["grapheme_first_id"]))
+        w.add_int32("tokenizer.ggml.grapheme.space_id", int(table["grapheme_space_id"]))
 
 
 class LoomGGUFExporter:
