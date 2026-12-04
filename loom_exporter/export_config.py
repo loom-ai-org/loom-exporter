@@ -206,7 +206,9 @@ class LoomExportConfig:
         """The phoneme vocabulary this model consumes, or `{}` for a model that takes no phonemes.
 
         `{"symbols": [...], "ids": [...], "bos": int, "eos": int, "blank": int, "interleave_blank": bool}`,
-        plus an optional `"blank_after_bos": True` for piper-phonemize's `[BOS, blank, p1, blank, ...]`.
+        plus an optional `"blank_after_bos": True` for piper-phonemize's `[BOS, blank, p1, blank, ...]`,
+        and for a voice that also reads written text (loom.cpp ADR-150) `"grapheme_tokens"` in id order,
+        `"grapheme_first_id"` and `"grapheme_space_id"`.
 
         THE TABLE IS DATA THAT WAS ALREADY IN THE CHECKPOINT AND SIMPLY NOT EXPORTED. Piper's
         `phoneme_id_map` is 159 entries of symbol -> id; Kokoro, StyleTTS2 and Matcha each carry their
