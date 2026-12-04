@@ -464,25 +464,22 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         contract = super().contract()
         contract["text.frontend"] = "phonemes"
         contract["text.phoneme_alphabet"] = "ipa"
+        rate = self.voice_sample_rate()
+        if rate:
+            contract["sample_rate"] = rate
         return contract
 
-    def phoneme_table(self) -> dict:
-        """Piper's own `phoneme_id_map`, read off the voice's config JSON beside the checkpoint.
+    def voice_sample_rate(self):
+        """The rate the voice config states (`audio.sample_rate`, Piper and phoonnx), or None. None
+        also for a config object built with no voice beside it, which only a contract test does."""
+        try:
+            rate = self.voice_config()[1].get("audio", {}).get("sample_rate")
+        except FileNotFoundError:
+            return None
+        return int(rate) if rate else None
 
-        The map is `{symbol: [id, ...]}` -- a list because the format allows a symbol to expand to
-        several ids, though every real voice this project has seen uses exactly one. A multi-id entry is
-        refused rather than silently truncated: taking `[0]` of it would produce a plausible id sequence
-        that is not what the voice was trained on.
-
-        The assembly is the one Piper TRAINED with, which is not the one its old `python_run` runtime
-        uses (loom.cpp Retro-081). piper-phonemize, which `piper_train.preprocess` calls, builds
-        `[BOS, blank, p1, blank, ..., pn, blank, EOS]` -- a blank between every phoneme AND one right
-        after BOS. `phonemes_to_ids` in `tools/convert_piper_vits/reference_forward_vits.py` copied the
-        runtime and omits that one blank; every voice published before 2026-10-10 was fed one id short.
-        VITS is robust enough that this was never heard, but it is measurable: Whisper-small WER on 30
-        LibriSpeech sentences through miro fell from 14.9% to 13.2% with espeak-ng's phonemes and from
-        29.4% to 25.5% through the text door (ipa-dict), 2026-10-10.
-        """
+    def voice_config(self):
+        """`(path, contents)` of the voice's config JSON beside the checkpoint."""
         import json
 
         phoonnx = Path(self.checkpoint_path).parent / "phoonnx.json"
@@ -503,7 +500,26 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
                 )
             config = candidates[0]
 
-        data = json.loads(config.read_text())
+        return config, json.loads(config.read_text())
+
+    def phoneme_table(self) -> dict:
+        """Piper's own `phoneme_id_map`, read off the voice's config JSON beside the checkpoint.
+
+        The map is `{symbol: [id, ...]}` -- a list because the format allows a symbol to expand to
+        several ids, though every real voice this project has seen uses exactly one. A multi-id entry is
+        refused rather than silently truncated: taking `[0]` of it would produce a plausible id sequence
+        that is not what the voice was trained on.
+
+        The assembly is the one Piper TRAINED with, which is not the one its old `python_run` runtime
+        uses (loom.cpp Retro-081). piper-phonemize, which `piper_train.preprocess` calls, builds
+        `[BOS, blank, p1, blank, ..., pn, blank, EOS]` -- a blank between every phoneme AND one right
+        after BOS. `phonemes_to_ids` in `tools/convert_piper_vits/reference_forward_vits.py` copied the
+        runtime and omits that one blank; every voice published before 2026-10-10 was fed one id short.
+        VITS is robust enough that this was never heard, but it is measurable: Whisper-small WER on 30
+        LibriSpeech sentences through miro fell from 14.9% to 13.2% with espeak-ng's phonemes and from
+        29.4% to 25.5% through the text door (ipa-dict), 2026-10-10.
+        """
+        config, data = self.voice_config()
         # Piper writes `{symbol: [id]}`; phoonnx writes `{symbol: id}`.
         id_map = {sym: ids if isinstance(ids, list) else [ids]
                   for sym, ids in data["phoneme_id_map"].items()}
@@ -830,10 +846,8 @@ class TTSUpstreamVitsExportConfig(TTSVitsExportConfig):
             hparams["tts.phoneme_style"] = self.phoneme_style
         return hparams
 
-    def contract(self) -> dict:
-        contract = super().contract()
-        contract["sample_rate"] = self.sample_rate
-        return contract
+    def voice_sample_rate(self):
+        return self.sample_rate
 
     def phoneme_table(self) -> dict:
         """keithito's table with `commons.intersperse(ids, 0)`: `[0, p1, 0, ..., pn, 0]`. Declared as
