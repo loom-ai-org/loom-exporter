@@ -3584,6 +3584,11 @@ class LoomGGUFExporter:
             # declares so. Written only when true, so every file before this key is byte-identical.
             if table.get("blank_after_bos"):
                 w.add_bool("tokenizer.ggml.phoneme.blank_after_bos", True)
+        if self.kwargs.get("phonemizer"):
+            if not table:
+                raise ValueError("phonemizer without a phoneme table: only a phoneme voice can carry one")
+            from .phonemizer_export import write_phonemizer
+            write_phonemizer(w, self.kwargs["phonemizer"], table["symbols"])
 
         tokenizer_dir = self.kwargs.get("tokenizer_dir") or os.environ.get("LOOM_TOKENIZER_DIR")
         if tokenizer_dir:

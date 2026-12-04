@@ -67,7 +67,7 @@ def companion_output(output_path: str, companion) -> str:
 
 def main_export(model_path: str, output_path: str, task: str = None, model: str = None,
                 quantize: str = None, companions: bool = False, isolate_phases: bool = None,
-                pad_axes: str = None, sign_key: str = None) -> str:
+                pad_axes: str = None, phonemizer: str = None, sign_key: str = None) -> str:
     """Exports whatever `model_path` names to `output_path`. `task`/`model` are optional overrides --
     with neither, both axes are auto-detected; with `task` alone, detection is restricted to that task's
     recognizers; `model` requires `task` (it names one specific recognizer within it). `quantize` names
@@ -108,6 +108,8 @@ def main_export(model_path: str, output_path: str, task: str = None, model: str 
         config.quantize = quantize
     if pad_axes:
         config.pad_axes = pad_axes
+    if phonemizer:
+        config.phonemizer = phonemizer
     # Onto the DECOMPOSITION rather than the config, because that is what reads it -- and only one of
     # the three has phases to isolate. A request for it against a single-graph model is accepted and
     # does nothing rather than raising: detection picks the decomposition, so a caller exporting a
@@ -171,6 +173,12 @@ def main():
              "are already aligned. Default: $LOOM_PAD_AXES, else auto.",
     )
     parser.add_argument(
+        "--phonemizer", default=None, metavar="GGUF",
+        help="A phonemizer GGUF from its own package (e.g. `python -m orthography2ipa.export_to_loom`). "
+             "Its loom.phonemizer.* keys go into this phoneme voice, so the file takes text "
+             "(loom.cpp ADR-145).",
+    )
+    parser.add_argument(
         "--no-companions", action="store_true",
         help="Do not export the other models this checkpoint contains. A family-10 talker ships its "
              "own codec (Qwen3-TTS does; Dia's is a separate repo), and by default that second GGUF "
@@ -188,7 +196,7 @@ def main():
     output_path = main_export(args.model_path, args.output, task=args.task, model=args.model,
                               quantize=args.quantize, companions=not args.no_companions,
                               isolate_phases=args.isolate_phases or None, pad_axes=args.pad_axes,
-                              sign_key=args.sign_key)
+                              phonemizer=args.phonemizer, sign_key=args.sign_key)
     print(f"SUCCESS! Exported to: {output_path}")
 
 
