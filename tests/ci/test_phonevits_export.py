@@ -78,6 +78,7 @@ def test_a_real_config_writes_the_adr_150_keys(tmp_path, name, phones, graphemes
         "tokenizer.ggml.grapheme.space_id": ("INT32", 3),
     }
     assert config.contract()["text.default_input"] == "graphemes"
+    assert config.contract()["text.phoneme_alphabet"] == "unicode"
 
 
 def test_check_ids_fit_covers_the_grapheme_ids(tmp_path):
@@ -156,3 +157,4 @@ def test_a_plain_vits_voice_writes_the_keys_it_always_wrote(tmp_path):
         "tokenizer.ggml.phoneme.blank_after_bos": ("BOOL", True),
     }
     assert "text.default_input" not in config.contract()
+    assert config.contract()["text.phoneme_alphabet"] == "ipa"

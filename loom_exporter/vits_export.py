@@ -52,6 +52,7 @@ Usage:
 """
 import math
 import importlib
+import json
 import os
 import sys
 import unicodedata
@@ -469,6 +470,8 @@ class TTSVitsExportConfig(BaseMultiPhaseModelExportConfig):
         # baked checkpoint (phoonnx's PhoneVITS export) can have one, and only its config is read here.
         if str(self.checkpoint_path).endswith(".baked.ckpt") and "grapheme_tokens" in self.phoneme_table():
             contract["text.default_input"] = "graphemes"
+            # phoonnx states the alphabet of the phone symbols (`alphabet`), which is not always IPA.
+            contract["text.phoneme_alphabet"] = json.loads(self.voice_config_path().read_text())["alphabet"]
         return contract
 
     def voice_config_path(self) -> Path:
