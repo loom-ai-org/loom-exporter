@@ -103,6 +103,12 @@ class LoomExportConfig:
             "property of the requested export with no checkpoint fact behind it; the exporter rejects "
             "anything but 'auto' or 'off' when it is constructed."
         ),
+        "phonemizer": Unchecked(
+            "the path of a phonemizer GGUF, set by `main_export` from `--phonemizer` (loom.cpp ADR-145). "
+            "A property of the requested export with no checkpoint fact behind it. `write_phonemizer` "
+            "refuses a file without `loom.phonemizer.kind`, and the exporter refuses the option for a "
+            "model with no phoneme table."
+        ),
     }
 
     def export(self) -> str:
