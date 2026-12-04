@@ -388,6 +388,23 @@ class TestVitsPhonemeAssembly(unittest.TestCase):
         self.assertTrue(table["interleave_blank"])
         self.assertTrue(table["blank_after_bos"])
 
+    def test_the_contract_declares_the_rate_the_voice_config_states(self):
+        import json
+        import tempfile
+
+        from loom_exporter.vits_export import TTSVitsExportConfig
+
+        def contract(config_json):
+            with tempfile.TemporaryDirectory() as tmp:
+                ckpt = Path(tmp) / "voice.ckpt"
+                ckpt.write_bytes(b"")
+                (Path(tmp) / "voice.onnx.json").write_text(json.dumps(config_json))
+                return TTSVitsExportConfig(architecture="loom-vits-mil", output_path="/tmp/x.gguf",
+                                           checkpoint_path=str(ckpt)).contract()
+
+        self.assertEqual(contract({"audio": {"sample_rate": 16000}, "phoneme_id_map": {}})["sample_rate"], 16000)
+        self.assertNotIn("sample_rate", contract({"phoneme_id_map": {}}))
+
     def test_a_phoonnx_map_of_bare_ids_reads_like_piper_lists(self):
         """phoonnx writes `{symbol: id}` where Piper writes `{symbol: [id]}`."""
         table = self._table({"_": 0, "^": 1, "$": 2, "a": 14, "ɣ": 15})
