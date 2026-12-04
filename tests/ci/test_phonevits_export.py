@@ -1,91 +1,158 @@
-"""A PhoneVITS voice (phoonnx `engine: "phonevits"`): one id space of phones and graphemes."""
+"""A phoonnx PhoneVITS voice: a phone table and a grapheme table in one embedding (loom.cpp ADR-150).
+
+The configs in data/phonevits/ are real phoonnx PhoneVITS voice configs (pt-PT, graphemes phonemizer);
+`nfd_*` has U+0303 in its phone table, `*lower` has `text_casing: lower`."""
 import json
 from pathlib import Path
 
 import pytest
 
-from loom_exporter.vits_export import TTSVitsExportConfig
+from loom_exporter.vits_export import TTSVitsExportConfig, check_ids_fit
 
-FRAMING = {"bos": "^", "eos": "$", "blank": "_", "use_eos_bos": True, "add_blank_char": True,
-           "add_blank_word": False, "blank_at_start": True, "blank_at_end": True}
-PHONES = {"_": 0, "^": 1, "$": 2, " ": 3, "a": 4, "ɣ": 5}
-GRAPHEMES = {"a": 6, "g": 7}
-KINDS = {"0": "phone", "1": "phone", "2": "phone", "3": "phone", "4": "phone", "5": "phone",
-         "6": "grapheme", "7": "grapheme"}
+DATA = Path(__file__).parent / "data" / "phonevits"
 
 
-def voice(tmp_path, **changes):
-    """phoonnx's PhoneVITS export layout: `<stem>.baked.ckpt` with `<stem>.baked.ckpt.json` beside it."""
-    data = {"engine": "phonevits", "phoneme_type": "orthography2ipa", "phoneme_id_map": PHONES,
-            "grapheme_id_map": GRAPHEMES, "symbol_kinds": KINDS, "num_symbols": 8,
-            "input_modes": ["text", "ipa", "mixed"], "text_casing": "lower", **FRAMING, **changes}
+def real(name: str) -> dict:
+    return json.loads((DATA / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def voice(tmp_path, data: dict) -> TTSVitsExportConfig:
+    """phoonnx's export layout: `<stem>.baked.ckpt` with `<stem>.baked.ckpt.json` beside it."""
     ckpt = tmp_path / "pv.baked.ckpt"
     ckpt.write_bytes(b"")
-    (tmp_path / "pv.json").write_text(json.dumps(data))
-    (tmp_path / "pv.baked.ckpt.json").write_text(json.dumps(data))
+    (tmp_path / "pv.baked.ckpt.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return TTSVitsExportConfig(architecture="loom-vits-mil", output_path=str(tmp_path / "out.gguf"),
                                checkpoint_path=str(ckpt))
 
 
-def test_the_table_holds_phones_then_graphemes_with_their_kinds(tmp_path):
-    table = voice(tmp_path).phoneme_table()
-    assert table["symbols"] == ["_", "^", "$", " ", "a", "ɣ", "a", "g"]
-    assert table["ids"] == [0, 1, 2, 3, 4, 5, 6, 7]
-    assert table["symbol_kinds"] == [0, 0, 0, 0, 0, 0, 1, 1]
-    assert (table["word_blank"], table["text_casing"]) == (3, "lower")
-    assert (table["bos"], table["eos"], table["blank"]) == (1, 2, 0)
-    assert (table["input_modes"], table["phoneme_type"]) == (["text", "ipa", "mixed"], "orthography2ipa")
-
-
-@pytest.mark.parametrize("changes, message", [
-    ({"grapheme_id_map": {"a": 5, "g": 7}}, "id 5 is both"),
-    ({"grapheme_id_map": {"a": 6}}, r"no symbol for \[7\]"),
-    ({"symbol_kinds": {**KINDS, "7": "phone"}}, r"disagrees with the maps for the ids \[7\]"),
-    ({"phoneme_id_map": {**PHONES, "ɣ": 7}, "grapheme_id_map": {"a": 5, "g": 6},
-      "symbol_kinds": {**KINDS, "5": "grapheme", "6": "grapheme", "7": "phone"}}, "grapheme id 5 is below phone id 7"),
-    ({"phoneme_id_map": {k: v for k, v in PHONES.items() if k != " "} | {"ʔ": 3}}, "no word blank"),
-])
-def test_a_map_the_tokenizer_cannot_read_is_refused(tmp_path, changes, message):
-    with pytest.raises(ValueError, match=message):
-        voice(tmp_path, **changes).phoneme_table()
-
-
-def test_a_plain_vits_voice_has_no_phonevits_keys(tmp_path):
-    ckpt = tmp_path / "voice.ckpt"
-    ckpt.write_bytes(b"")
-    (tmp_path / "voice.onnx.json").write_text(json.dumps({"phoneme_id_map": {"_": 0, "^": 1, "$": 2, "a": 3}}))
-    config = TTSVitsExportConfig(architecture="loom-vits-mil", output_path=str(tmp_path / "o.gguf"),
-                                 checkpoint_path=str(ckpt))
-    assert "symbol_kinds" not in config.phoneme_table()
-
-
-def test_the_file_carries_the_kinds_as_bytes_and_a_twice(tmp_path):
-    """The written keys, read back: the token list holds "a" twice, and the kinds tell them apart."""
+def written_keys(tmp_path, table: dict) -> dict:
+    """The keys `write_phoneme_table` writes, read back as Python values."""
     from gguf import GGUFReader, GGUFValueType, GGUFWriter
 
     from loom_exporter.exporter import write_phoneme_table
 
     path = tmp_path / "t.gguf"
     w = GGUFWriter(str(path), "loom")
-    write_phoneme_table(w, voice(tmp_path).phoneme_table())
+    write_phoneme_table(w, table)
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.close()
-    fields = GGUFReader(str(path)).fields
+    keys = {}
+    for name, f in GGUFReader(str(path)).fields.items():
+        if not name.startswith(("tokenizer.", "loom.")):
+            continue
+        if f.types[0] == GGUFValueType.ARRAY:
+            keys[name] = [bytes(f.parts[i]).decode() for i in f.data]
+        elif f.types[0] == GGUFValueType.STRING:
+            keys[name] = bytes(f.parts[-1]).decode()
+        else:
+            keys[name] = (f.types[0].name, f.parts[-1].tolist()[0])
+    return keys
 
-    def strings(key):
-        f = fields[key]
-        return [bytes(f.parts[i]).decode() for i in f.data]
 
-    tokens = strings("tokenizer.ggml.tokens")
-    kinds_field = fields["tokenizer.ggml.phoneme.symbol_kinds"]
-    kinds = [int(kinds_field.parts[i][0]) for i in kinds_field.data]
-    assert kinds_field.types == [GGUFValueType.ARRAY, GGUFValueType.UINT8]
-    assert [t for t, k in zip(tokens, kinds) if t == "a"] == ["a", "a"]
-    assert tokens.index("a") == 4 and kinds[4] == 0
-    assert tokens.index("a", 5) == 6 and kinds[6] == 1
-    assert int(fields["tokenizer.ggml.phoneme.word_blank_id"].parts[-1][0]) == 3
-    assert strings("loom.text.input_modes") == ["text", "ipa", "mixed"]
-    assert bytes(fields["loom.model.engine"].parts[-1]).decode() == "phonevits"
-    assert bytes(fields["loom.text.phoneme_type"].parts[-1]).decode() == "orthography2ipa"
-    assert bytes(fields["tokenizer.ggml.phoneme.text_casing"].parts[-1]).decode() == "lower"
+# Typed from the configs' maps in id order, not computed by the exporter.
+PUNCT = ["!", ",", ".", ":", ";", "?"]
+LETTERS = ["a", "b", "c", "d", "e", "f", "g", "i", "l", "m", "n", "o", "q", "r", "s", "t", "u", "á", "é"]
+FIRST_PHONES = ["_", "^", "$", " ", *PUNCT, *LETTERS]
+FIRST_GRAPHEMES = [*PUNCT, "A", "B", "E", "G", "O", "U", "a", "b", "c", "d", "e", "f", "i", "l", "m", "n",
+                   "o", "q", "r", "s", "t", "u", "Á", "á", "é"]
+
+
+@pytest.mark.parametrize("name, phones, graphemes, first_id", [
+    ("default", FIRST_PHONES, FIRST_GRAPHEMES, 29),
+    ("nfd_default", [*FIRST_PHONES, "̃"], [*FIRST_GRAPHEMES, "̃"], 30),
+])
+def test_a_real_config_writes_the_adr_150_keys(tmp_path, name, phones, graphemes, first_id):
+    config = voice(tmp_path, real(name))
+    keys = written_keys(tmp_path, config.phoneme_table())
+    assert keys == {
+        "tokenizer.ggml.model": "phonemes",
+        "tokenizer.ggml.tokens": phones,
+        "tokenizer.ggml.phoneme.bos_id": ("INT32", 1),
+        "tokenizer.ggml.phoneme.eos_id": ("INT32", 2),
+        "tokenizer.ggml.phoneme.blank_id": ("INT32", 0),
+        "tokenizer.ggml.phoneme.interleave_blank": ("BOOL", True),
+        "tokenizer.ggml.phoneme.blank_after_bos": ("BOOL", True),
+        "tokenizer.ggml.grapheme.tokens": graphemes,
+        "tokenizer.ggml.grapheme.first_id": ("INT32", first_id),
+        "tokenizer.ggml.grapheme.space_id": ("INT32", 3),
+    }
+    assert config.contract()["text.default_input"] == "graphemes"
+
+
+def test_check_ids_fit_covers_the_grapheme_ids(tmp_path):
+    table = voice(tmp_path, real("default")).phoneme_table()
+    check_ids_fit(table, 60)
+    with pytest.raises(ValueError, match="the grapheme map has id 59, but the embedding has 59 rows"):
+        check_ids_fit(table, 59)
+
+
+def mutated(**changes) -> dict:
+    return {**real("default"), **changes}
+
+
+def without(id_map: dict, symbol: str) -> dict:
+    return {s: i for s, i in id_map.items() if s != symbol}
+
+
+PHONES, GRAPHEMES = real("default")["phoneme_id_map"], real("default")["grapheme_id_map"]
+
+
+@pytest.mark.parametrize("data, error, message", [
+    pytest.param(mutated(phoneme_id_map=without(PHONES, "!")), ValueError,
+                 r"phoneme_id_map has no symbol for the ids \[4\]", id="phone-id-gap"),
+    pytest.param(mutated(phoneme_id_map={**PHONES, "ɐ": 4}), ValueError,
+                 "phoneme_id_map gives id 4 to '!' and 'ɐ'", id="phone-id-clash"),
+    pytest.param(mutated(grapheme_id_map=without(GRAPHEMES, "?")), ValueError,
+                 r"grapheme_id_map has no symbol for the ids \[34\]", id="grapheme-id-gap"),
+    pytest.param(mutated(grapheme_id_map={**GRAPHEMES, "ç": 34}), ValueError,
+                 r"grapheme_id_map gives id 34 to '\?' and 'ç'", id="grapheme-id-clash"),
+    pytest.param(mutated(grapheme_id_map={s: i - 1 for s, i in GRAPHEMES.items()}), ValueError,
+                 "grapheme id 28 is not above the last phone id 28", id="grapheme-below-phones"),
+    pytest.param(mutated(grapheme_id_map={**GRAPHEMES, "ch": 60}), ValueError,
+                 "the grapheme 'ch' is not one NFC codepoint", id="grapheme-two-codepoints"),
+    pytest.param(mutated(grapheme_id_map={**GRAPHEMES, "Å": 60}), ValueError,
+                 "the grapheme 'Å' is not one NFC codepoint", id="grapheme-not-nfc"),
+    pytest.param(mutated(phoneme_id_map={**without(PHONES, " "), "ʔ": 3}), ValueError,
+                 'phoneme_id_map has no " "', id="no-space-phone"),
+    pytest.param(real("lower"), NotImplementedError, "text_casing is 'lower'", id="text-casing-lower"),
+    pytest.param(real("nfd_lower"), NotImplementedError, "text_casing is 'lower'", id="nfd-text-casing-lower"),
+    pytest.param(mutated(phoneme_id_map={**PHONES, "ts": 29}, fold_compounds=False,
+                         grapheme_id_map={s: i + 1 for s, i in GRAPHEMES.items()}),
+                 NotImplementedError, "'fold_compounds': False", id="fold-compounds-false"),
+    pytest.param(mutated(inference={"add_diacritics": True}), NotImplementedError,
+                 "inference.add_diacritics is true", id="add-diacritics"),
+    pytest.param(mutated(add_blank_char=False), NotImplementedError,
+                 r"declares a framing that is not Piper's \(\{'add_blank_char': False\}\)", id="other-framing"),
+    pytest.param(mutated(bos="$"), NotImplementedError, r"'bos': \"'\$' -> \[2\]\"", id="other-bos"),
+])
+def test_what_the_engine_cannot_read_is_refused(tmp_path, data, error, message):
+    with pytest.raises(error, match=message) as raised:
+        voice(tmp_path, data).phoneme_table()
+    assert "pv.baked.ckpt.json" in str(raised.value)
+
+
+def test_the_real_framing_is_accepted(tmp_path):
+    """phoonnx writes no framing keys for a PhoneVITS voice, and its defaults are Piper's."""
+    data = real("default")
+    assert not {"bos", "eos", "blank", "use_eos_bos", "add_blank_char", "fold_compounds", "inference"} & set(data)
+    # One codepoint per phone, so fold_compounds changes nothing.
+    assert voice(tmp_path, {**data, "fold_compounds": False}).phoneme_table()["grapheme_first_id"] == 29
+
+
+def test_a_plain_vits_voice_writes_the_keys_it_always_wrote(tmp_path):
+    ckpt = tmp_path / "voice.ckpt"
+    ckpt.write_bytes(b"")
+    (tmp_path / "voice.onnx.json").write_text(json.dumps({"phoneme_id_map": {"_": [0], "^": [1], "$": [2], "a": [4]}}))
+    config = TTSVitsExportConfig(architecture="loom-vits-mil", output_path=str(tmp_path / "o.gguf"),
+                                 checkpoint_path=str(ckpt))
+    assert written_keys(tmp_path, config.phoneme_table()) == {
+        "tokenizer.ggml.model": "phonemes",
+        "tokenizer.ggml.tokens": ["_", "^", "$", "<unused3>", "a"],
+        "tokenizer.ggml.phoneme.bos_id": ("INT32", 1),
+        "tokenizer.ggml.phoneme.eos_id": ("INT32", 2),
+        "tokenizer.ggml.phoneme.blank_id": ("INT32", 0),
+        "tokenizer.ggml.phoneme.interleave_blank": ("BOOL", True),
+        "tokenizer.ggml.phoneme.blank_after_bos": ("BOOL", True),
+    }
+    assert "text.default_input" not in config.contract()
